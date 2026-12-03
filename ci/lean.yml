@@ -1,0 +1,45 @@
+name: Lean 4 Verification
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install elan and Lean toolchain
+        run: |
+          curl https://elan.lean-lang.org/elan-init.sh -sSf | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+
+      - name: Fetch Mathlib cache
+        run: lake exe cache get
+
+      - name: Build BlackRockAudit
+        run: lake build
+
+      - name: Audit axioms and check zero sorrys
+        run: |
+          set -euo pipefail
+          OUT=$(lake env lean BlackRockAudit/Verify.lean)
+          echo "$OUT"
+          python3 -c '
+          import re, sys
+          out = sys.stdin.read()
+          if "sorryAx" in out:
+              sys.exit("ERROR: sorryAx detected!")
+          allowed = {"propext", "Classical.choice", "Quot.sound"}
+          entries = re.findall(r"^\x27(BlackRockAudit\.[^\x27]+)\x27 (depends on axioms: \[([^\]]*)\]|does not depend on any axioms)", out, re.M)
+          assert len(entries) == 42, f"Expected 42 verified theorems, found {len(entries)}"
+          for name, _, ax_str in entries:
+              axs = {a.strip() for a in ax_str.split(",") if a.strip()}
+              bad = axs - allowed
+              assert not bad, f"Unexpected axioms on {name}: {bad}"
+          print(f"PASS: All {len(entries)} BlackRockAudit theorems verified with standard axioms only (zero sorryAx).")
+          ' <<< "$OUT"
